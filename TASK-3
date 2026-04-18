@@ -1,0 +1,270 @@
+const express = require("express");
+const bodyParser = require("body-parser");
+const app = express();
+const PORT = 3000;
+
+app.use(bodyParser.json());
+
+// ===== DATABASE (IN MEMORY) =====
+let users = [];
+let sessions = {};
+let projects = [];
+let tasks = [];
+let comments = [];
+
+// ===== AUTH =====
+app.post("/register", (req, res) => {
+  const { username, password } = req.body;
+  if (!username || !password) return res.send("Missing fields");
+  if (users.find(u => u.username === username)) return res.send("User exists");
+
+  users.push({ username, password });
+  res.send("Registered successfully");
+});
+
+app.post("/login", (req, res) => {
+  const { username, password } = req.body;
+  let user = users.find(u => u.username === username && u.password === password);
+
+  if (!user) return res.status(401).send("Invalid login");
+
+  let token = Date.now().toString();
+  sessions[token] = username;
+  res.json({ token });
+});
+
+function auth(req) {
+  return sessions[req.headers["token"]];
+}
+
+// ===== PROJECTS =====
+app.post("/projects", (req, res) => {
+  let user = auth(req);
+  if (!user) return res.status(401).send("Unauthorized");
+
+  let project = { id: Date.now(), name: req.body.name, owner: user };
+  projects.push(project);
+  res.json(project);
+});
+
+app.get("/projects", (req, res) => {
+  res.json(projects);
+});
+
+// ===== TASKS =====
+app.post("/tasks", (req, res) => {
+  let user = auth(req);
+  if (!user) return res.status(401).send("Unauthorized");
+
+  let task = {
+    id: Date.now(),
+    title: req.body.title,
+    projectId: req.body.projectId,
+    assignedTo: req.body.assignedTo || user
+  };
+  tasks.push(task);
+  res.json(task);
+});
+
+app.get("/tasks/:projectId", (req, res) => {
+  res.json(tasks.filter(t => t.projectId == req.params.projectId));
+});
+
+// ===== COMMENTS =====
+app.post("/comments", (req, res) => {
+  let user = auth(req);
+  if (!user) return res.status(401).send("Unauthorized");
+
+  let comment = {
+    id: Date.now(),
+    taskId: req.body.taskId,
+    text: req.body.text,
+    user
+  };
+  comments.push(comment);
+  res.json(comment);
+});
+
+app.get("/comments/:taskId", (req, res) => {
+  res.json(comments.filter(c => c.taskId == req.params.taskId));
+});
+
+// ===== FRONTEND (INLINE HTML + JS) =====
+app.get("/", (req, res) => {
+  res.send(`
+<!DOCTYPE html>
+<html>
+<head>
+<title>Project Tool</title>
+<style>
+body { font-family: Arial; margin:20px; }
+.box { border:1px solid #ccc; padding:10px; margin:10px; cursor:pointer; }
+input { margin:5px; padding:5px; }
+button { padding:5px 10px; }
+</style>
+</head>
+<body>
+
+<h1>📋 Project Management Tool</h1>
+
+<h3>Register</h3>
+<input id="ruser" placeholder="username">
+<input id="rpass" placeholder="password">
+<button onclick="register()">Register</button>
+
+<h3>Login</h3>
+<input id="user" placeholder="username">
+<input id="pass" placeholder="password">
+<button onclick="login()">Login</button>
+
+<hr>
+
+<h3>Create Project</h3>
+<input id="pname" placeholder="project name">
+<button onclick="createProject()">Create</button>
+
+<h3>Projects</h3>
+<div id="projects"></div>
+
+<h3>Tasks</h3>
+<input id="tname" placeholder="task title">
+<input id="assign" placeholder="assign to">
+<button onclick="createTask()">Add Task</button>
+<div id="tasks"></div>
+
+<h3>Comments</h3>
+<input id="commentText" placeholder="comment">
+<button onclick="addComment()">Add</button>
+<div id="comments"></div>
+
+<script>
+let token = "";
+let currentProject = null;
+let currentTask = null;
+
+// ===== AUTH =====
+async function register() {
+  await fetch('/register',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({username:ruser.value,password:rpass.value})
+  });
+  alert("Registered");
+}
+
+async function login() {
+  let res = await fetch('/login',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({username:user.value,password:pass.value})
+  });
+
+  if(res.status!==200){ alert("Login failed"); return; }
+
+  let data = await res.json();
+  token = data.token;
+  loadProjects();
+}
+
+// ===== PROJECT =====
+async function createProject() {
+  if(!token) return alert("Login first");
+
+  await fetch('/projects',{
+    method:'POST',
+    headers:{'Content-Type':'application/json','token':token},
+    body:JSON.stringify({name:pname.value})
+  });
+
+  pname.value="";
+  loadProjects();
+}
+
+async function loadProjects() {
+  let res = await fetch('/projects');
+  let data = await res.json();
+
+  projects.innerHTML = data.map(p =>
+    '<div class="box" onclick="selectProject('+p.id+')">'+p.name+'</div>'
+  ).join('');
+}
+
+function selectProject(id){
+  currentProject = id;
+  loadTasks();
+}
+
+// ===== TASK =====
+async function createTask() {
+  if(!currentProject) return alert("Select project");
+
+  await fetch('/tasks',{
+    method:'POST',
+    headers:{'Content-Type':'application/json','token':token},
+    body:JSON.stringify({
+      title:tname.value,
+      projectId:currentProject,
+      assignedTo:assign.value
+    })
+  });
+
+  tname.value="";
+  assign.value="";
+  loadTasks();
+}
+
+async function loadTasks() {
+  let res = await fetch('/tasks/'+currentProject);
+  let data = await res.json();
+
+  tasks.innerHTML = data.map(t =>
+    '<div class="box" onclick="selectTask('+t.id+')">'+
+    t.title+' (Assigned: '+t.assignedTo+')</div>'
+  ).join('');
+}
+
+function selectTask(id){
+  currentTask = id;
+  loadComments();
+}
+
+// ===== COMMENTS =====
+async function addComment(){
+  if(!currentTask) return alert("Select task");
+
+  await fetch('/comments',{
+    method:'POST',
+    headers:{'Content-Type':'application/json','token':token},
+    body:JSON.stringify({taskId:currentTask,text:commentText.value})
+  });
+
+  commentText.value="";
+  loadComments();
+}
+
+async function loadComments(){
+  let res = await fetch('/comments/'+currentTask);
+  let data = await res.json();
+
+  comments.innerHTML = data.map(c =>
+    '<p>'+c.user+': '+c.text+'</p>'
+  ).join('');
+}
+
+// ===== AUTO REFRESH (REAL-TIME FEEL) =====
+setInterval(()=>{
+  if(currentProject) loadTasks();
+  if(currentTask) loadComments();
+},3000);
+
+</script>
+
+</body>
+</html>
+`);
+});
+
+// ===== START SERVER =====
+app.listen(PORT, () => {
+  console.log("Server running at http://localhost:" + PORT);
+});
